@@ -50,19 +50,31 @@ export async function verifyStripeWebhookSignature({
 }) {
   if (!webhookSecret) return { ok: false, error: "webhook_secret_not_configured" };
   if (!signatureHeader || typeof signatureHeader !== "string") return { ok: false, error: "missing_stripe_signature" };
+  if (signatureHeader.length > 4096) return { ok: false, error: "signature_header_too_large" };
 
   const parts = signatureHeader.split(",").map((p) => p.trim());
   let timestamp = null;
+  let seenTimestamp = false;
   const v1Sigs = [];
   for (const part of parts) {
     const idx = part.indexOf("=");
     if (idx === -1) continue;
     const k = part.slice(0, idx);
     const v = part.slice(idx + 1);
-    if (k === "t") timestamp = Number(v);
-    if (k === "v1") v1Sigs.push(v);
+    if (k === "t") {
+      if (seenTimestamp) return { ok: false, error: "duplicate_timestamp" };
+      if (!/^\d{9,12}$/.test(v)) return { ok: false, error: "invalid_timestamp_format" };
+      seenTimestamp = true;
+      timestamp = Number(v);
+    }
+    if (k === "v1") {
+      if (v1Sigs.length >= 16) return { ok: false, error: "too_many_signatures" };
+      v1Sigs.push(v);
+    }
   }
-  if (!Number.isFinite(timestamp) || v1Sigs.length === 0) return { ok: false, error: "malformed_stripe_signature" };
+  if (!seenTimestamp || !Number.isSafeInteger(timestamp) || v1Sigs.length === 0) {
+    return { ok: false, error: "malformed_stripe_signature" };
+  }
   if (Math.abs(nowSec - timestamp) > toleranceSec) return { ok: false, error: "signature_timestamp_out_of_tolerance" };
 
   const expectedHex = toHex(await hmacSha256(webhookSecret, `${timestamp}.${rawBody}`));
@@ -89,7 +101,10 @@ export async function verifySignedApiKey(apiKey, signingSecret, nowSec = Math.fl
   if (!timingSafeEqualStr(sigB64, expectedSigB64)) return { ok: false, error: "invalid_api_key_signature" };
   try {
     const claims = JSON.parse(new TextDecoder().decode(fromBase64Url(payloadB64)));
-    if (claims.exp && nowSec > claims.exp) return { ok: false, error: "api_key_expired" };
+    if (claims.exp !== undefined) {
+      if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp)) return { ok: false, error: "invalid_api_key_exp" };
+      if (nowSec > claims.exp) return { ok: false, error: "api_key_expired" };
+    }
     return { ok: true, claims };
   } catch {
     return { ok: false, error: "corrupt_api_key_claims" };
