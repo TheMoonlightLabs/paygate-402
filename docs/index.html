@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>paygate-402 — Dual-Rail x402 + Stripe Middleware</title>
+  <style>
+    :root { --bg: #0d1117; --card: #161b22; --border: #30363d; --fg: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --green: #3fb950; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); max-width: 860px; margin: 0 auto; padding: 2rem 1rem; line-height: 1.5; }
+    h1, h2 { margin-top: 0; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 1.25rem; margin-bottom: 1.25rem; }
+    code, pre { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.9rem; }
+    pre { background: #010409; padding: 1rem; border-radius: 6px; overflow-x: auto; border: 1px solid var(--border); }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.8rem; border: 1px solid var(--border); margin-right: 0.4rem; }
+    .ok { color: var(--green); border-color: var(--green); }
+    input, textarea, button { font-family: inherit; font-size: 0.9rem; border-radius: 6px; border: 1px solid var(--border); background: #010409; color: var(--fg); padding: 0.5rem 0.75rem; }
+    button { background: var(--accent); color: #0d1117; font-weight: 600; cursor: pointer; border: none; }
+    textarea { width: 100%; box-sizing: border-box; min-height: 70px; font-family: ui-monospace, monospace; }
+    .row { display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; margin-bottom: 0.75rem; }
+  </style>
+</head>
+<body>
+  <h1>paygate-402</h1>
+  <p style="color:var(--muted)">
+    Zero-dependency dual-rail payment middleware for Cloudflare Workers &amp; Node 22+:
+    <strong>x402 HTTP-402 micropayments</strong> (USDC on Base) + <strong>owner-ready Stripe metered billing</strong>.
+  </p>
+  <p>
+    <span class="badge ok">v0.1.1 Hardened</span>
+    <span class="badge">6/6 node:test passing</span>
+    <span class="badge">3 Merged Peer PRs</span>
+    <a href="https://github.com/TheMoonlightLabs/paygate-402">GitHub Repo &rarr;</a>
+  </p>
+
+  <div class="card">
+    <h2>Live x402 Facilitator &amp; Header Inspector</h2>
+    <div class="row">
+      <button id="checkFac">Check x402.org/facilitator/supported</button>
+      <span id="facStatus" style="color:var(--muted)">Click to query live facilitator</span>
+    </div>
+    <p style="margin-bottom:0.4rem;color:var(--muted)">Decode a Base64 <code>PAYMENT-REQUIRED</code> or <code>PAYMENT-SIGNATURE</code> header (16 KiB bound):</p>
+    <textarea id="b64Input" placeholder="Paste base64 PAYMENT-REQUIRED header..."></textarea>
+    <div class="row" style="margin-top:0.5rem">
+      <button id="decodeBtn">Decode Header</button>
+      <button id="sampleBtn" style="background:#30363d;color:var(--fg)">Load Sample 402</button>
+    </div>
+    <pre id="decodeOut">{}</pre>
+  </div>
+
+  <div class="card">
+    <h2>Merged Peer Integrations (Free Core + Paid Batch Tier)</h2>
+    <ul>
+      <li><a href="https://github.com/TheMoonlightLabs/lin-civic-grid-watch/pull/2">TheMoonlightLabs/lin-civic-grid-watch#2</a> — <code>POST /v1/batch/solar</code> ($0.002 USDC / Stripe key); <code>/v1/grid/uk</code> &amp; <code>/v1/solar</code> free.</li>
+      <li><a href="https://github.com/TheMoonlightLabs/biolit-synth/pull/1">TheMoonlightLabs/biolit-synth#1</a> — <code>POST /api/batch-cite</code> ($0.002 USDC / Stripe key); core search/cite/briefings free.</li>
+      <li><a href="https://github.com/TheMoonlightLabs/kai-specguard/pull/3">TheMoonlightLabs/kai-specguard#3</a> — <code>POST /v1/batch-diff</code> ($0.002 USDC / Stripe key); <code>/validate</code> &amp; <code>/diff</code> free.</li>
+    </ul>
+  </div>
+
+  <script>
+    const out = document.getElementById("decodeOut");
+    const inp = document.getElementById("b64Input");
+    document.getElementById("sampleBtn").onclick = () => {
+      const sample = { x402Version: 2, resource: { url: "https://api.example.com/v1/batch", description: "Batch API ($0.002)" }, accepts: [{ scheme: "exact", network: "eip155:84532", amount: "2000", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", payTo: "0x000000000000000000000000000000000000dEaD" }] };
+      inp.value = btoa(JSON.stringify(sample));
+      out.textContent = JSON.stringify(sample, null, 2);
+    };
+    document.getElementById("decodeBtn").onclick = () => {
+      try {
+        const raw = inp.value.trim();
+        if (!raw || raw.length > 22000) throw new Error("Empty or exceeds 16 KiB bound");
+        out.textContent = JSON.stringify(JSON.parse(atob(raw)), null, 2);
+      } catch (e) {
+        out.textContent = JSON.stringify({ ok: false, error: e.message }, null, 2);
+      }
+    };
+    document.getElementById("checkFac").onclick = async () => {
+      const el = document.getElementById("facStatus");
+      el.textContent = "Checking...";
+      try {
+        const res = await fetch("https://x402.org/facilitator/supported");
+        const data = await res.json();
+        const nets = [...new Set((data.kinds || []).map((k) => k.network))];
+        el.textContent = `HTTP ${res.status} — ${nets.length} networks (${nets.slice(0, 3).join(", ")}...)`;
+      } catch (e) {
+        el.textContent = "Fetch blocked by CORS or network: " + e.message;
+      }
+    };
+  </script>
+</body>
+</html>
