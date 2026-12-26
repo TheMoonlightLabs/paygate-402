@@ -15,12 +15,12 @@ export const X402_NETWORKS = {
     name: "Base Mainnet",
     usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
     decimals: 6,
-    defaultFacilitator: null, // Production mainnet requires CDP or self-hosted facilitator
+    defaultFacilitator: null,
     testnet: false,
   },
 };
 
-export const MAX_PAYMENT_HEADER_BYTES = 16384; // 16 KiB strict bound
+export const MAX_PAYMENT_HEADER_BYTES = 16384;
 
 export function encodeBase64Json(obj) {
   const json = JSON.stringify(obj);
@@ -36,7 +36,6 @@ export function decodeBase64Json(b64, maxBytes = MAX_PAYMENT_HEADER_BYTES) {
   if (typeof b64 !== "string" || b64.length === 0) {
     return { ok: false, error: "empty_header" };
   }
-  // Base64 expands 3 bytes -> 4 chars
   if (b64.length > Math.ceil((maxBytes * 4) / 3) + 4) {
     return { ok: false, error: "header_too_large" };
   }
@@ -60,9 +59,6 @@ export function decodeBase64Json(b64, maxBytes = MAX_PAYMENT_HEADER_BYTES) {
   }
 }
 
-/**
- * Convert a USD string/number (e.g. "0.001" or 0.005) to USDC atomic units (6 decimals).
- */
 export function usdToUsdcAtomic(usdAmount) {
   const str = String(usdAmount).trim();
   if (!/^\d+(\.\d{1,6})?$/.test(str)) {
@@ -104,10 +100,7 @@ export function buildPaymentRequirements({
     maxTimeoutSeconds,
     resource,
     description,
-    extra: {
-      name: "USD Coin",
-      version: "2",
-    },
+    extra: { name: "USD Coin", version: "2" },
   };
 }
 
@@ -121,17 +114,10 @@ export function buildPaymentRequiredResponse({
 }) {
   const payload = {
     x402Version,
-    resource: {
-      url: resource,
-      description,
-      mimeType: "application/json",
-    },
+    resource: { url: resource, description, mimeType: "application/json" },
     accepts,
   };
-  if (error) {
-    payload.error = error;
-  }
-
+  if (error) payload.error = error;
   const headerValue = encodeBase64Json(payload);
   const body = {
     error: "payment_required",
@@ -139,15 +125,9 @@ export function buildPaymentRequiredResponse({
       "This endpoint requires payment via x402 (PAYMENT-SIGNATURE header) or a Stripe API key (Authorization: Bearer <key>).",
     x402: payload,
     ...(stripeCheckoutUrl
-      ? {
-          stripe: {
-            checkoutUrl: stripeCheckoutUrl,
-            authHeader: "Authorization: Bearer <api_key>",
-          },
-        }
+      ? { stripe: { checkoutUrl: stripeCheckoutUrl, authHeader: "Authorization: Bearer <api_key>" } }
       : {}),
   };
-
   return new Response(JSON.stringify(body, null, 2), {
     status: 402,
     headers: {
@@ -162,14 +142,10 @@ export function parsePaymentSignature(request) {
   const v2 = request.headers.get("PAYMENT-SIGNATURE");
   const v1 = request.headers.get("X-PAYMENT");
   const raw = v2 || v1;
-  if (!raw) {
-    return { present: false };
-  }
+  if (!raw) return { present: false };
   const version = v2 ? 2 : 1;
   const decoded = decodeBase64Json(raw);
-  if (!decoded.ok) {
-    return { present: true, ok: false, version, error: decoded.error };
-  }
+  if (!decoded.ok) return { present: true, ok: false, version, error: decoded.error };
   const data = decoded.data;
   if (typeof data.scheme !== "string" || !data.payload || typeof data.payload !== "object") {
     return { present: true, ok: false, version, error: "missing_payment_fields" };
