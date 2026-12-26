@@ -37,9 +37,7 @@ export function createPaygate(config) {
     const m = method.toUpperCase();
     for (const r of routes) {
       const rm = (r.method || "GET").toUpperCase();
-      if ((rm === "*" || rm === m) && r.path === pathname) {
-        return r;
-      }
+      if ((rm === "*" || rm === m) && r.path === pathname) return r;
     }
     return null;
   }
@@ -50,7 +48,6 @@ export function createPaygate(config) {
       const pathname = url.pathname;
       const method = request.method.toUpperCase();
 
-      // 1. Machine-readable x402 discovery manifest
       if (method === "GET" && pathname === "/.well-known/x402") {
         const manifest = buildWellKnownManifest({
           serviceName,
@@ -72,16 +69,11 @@ export function createPaygate(config) {
         });
       }
 
-      // 2. Owner-ready Stripe webhook endpoint
       if (method === "POST" && pathname === "/_paygate/stripe/webhook") {
         const rawBody = await request.text();
         const sigHeader = request.headers.get("Stripe-Signature");
         const secret = env.STRIPE_WEBHOOK_SECRET || config.stripeWebhookSecret || "";
-        const check = await verifyStripeWebhookSignature({
-          rawBody,
-          signatureHeader: sigHeader,
-          webhookSecret: secret,
-        });
+        const check = await verifyStripeWebhookSignature({ rawBody, signatureHeader: sigHeader, webhookSecret: secret });
         if (!check.ok) {
           return new Response(JSON.stringify({ ok: false, error: check.error }), {
             status: 400,
@@ -97,20 +89,15 @@ export function createPaygate(config) {
             headers: { "Content-Type": "application/json; charset=utf-8" },
           });
         }
-        if (typeof onStripeWebhook === "function") {
-          await onStripeWebhook(event, env);
-        }
+        if (typeof onStripeWebhook === "function") await onStripeWebhook(event, env);
         return new Response(JSON.stringify({ ok: true, received: event.type || "unknown" }), {
           status: 200,
           headers: { "Content-Type": "application/json; charset=utf-8" },
         });
       }
 
-      // 3. Check if route is paygated
       const route = matchRoute(method, pathname);
-      if (!route) {
-        return handler(request, env, ctx);
-      }
+      if (!route) return handler(request, env, ctx);
 
       const activePayTo = env.X402_PAY_TO || payTo;
       const activeNetwork = env.X402_NETWORK || network;
@@ -118,7 +105,6 @@ export function createPaygate(config) {
       const activeCheckoutUrl = env.STRIPE_CHECKOUT_URL || stripeCheckoutUrl;
       const apiKeySecret = env.PAYGATE_API_KEY_SECRET || config.apiKeySecret || "";
 
-      // Rail A: Stripe signed API key (Bearer or X-API-Key)
       const apiKey = extractApiKey(request);
       if (apiKey && apiKeySecret) {
         const verified = await verifySignedApiKey(apiKey, apiKeySecret);
@@ -128,7 +114,6 @@ export function createPaygate(config) {
             payer: verified.claims.sub,
             tier: verified.claims.tier,
           });
-          // Report Stripe Billing Meter Event asynchronously if configured
           const stripeKey = env.STRIPE_SECRET_KEY || config.stripeSecretKey;
           if (stripeKey) {
             const meterPromise = reportStripeMeterEvent({
@@ -139,20 +124,13 @@ export function createPaygate(config) {
               identifier: `${verified.claims.sub}:${crypto.randomUUID()}`,
               fetchImpl,
             });
-            if (ctx && typeof ctx.waitUntil === "function") {
-              ctx.waitUntil(meterPromise);
-            } else {
-              await meterPromise;
-            }
+            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(meterPromise);
+            else await meterPromise;
           }
           const headers = new Headers(response.headers);
           headers.set("X-Paygate-Rail", "stripe");
           headers.set("X-Paygate-Customer", verified.claims.sub);
-          return new Response(response.body, {
-            status: response.status,
-            statusText: response.statusText,
-            headers,
-          });
+          return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
         }
       }
 
@@ -165,7 +143,6 @@ export function createPaygate(config) {
         description: route.description || `${method} ${pathname}`,
       });
 
-      // Rail B: x402 HTTP-402 Micropayment
       const parsed = parsePaymentSignature(request);
       if (!parsed.present) {
         return buildPaymentRequiredResponse({
@@ -175,7 +152,6 @@ export function createPaygate(config) {
           stripeCheckoutUrl: activeCheckoutUrl,
         });
       }
-
       if (!parsed.ok) {
         return buildPaymentRequiredResponse({
           resource: url.toString(),
@@ -186,14 +162,12 @@ export function createPaygate(config) {
         });
       }
 
-      // Verify with x402 facilitator
       const verifyResult = await verifyWithFacilitator({
         facilitatorUrl: activeFacilitator,
         paymentPayload: parsed.payload,
         paymentRequirements: requirements,
         fetchImpl,
       });
-
       if (!verifyResult.ok || !verifyResult.isValid) {
         return buildPaymentRequiredResponse({
           resource: url.toString(),
@@ -204,14 +178,12 @@ export function createPaygate(config) {
         });
       }
 
-      // Execute protected handler
       const upstreamResponse = await handler(request, env, ctx, {
         rail: "x402",
         payer: verifyResult.payer,
         network: activeNetwork,
       });
 
-      // Settle only if handler succeeded (< 500)
       if (upstreamResponse.status < 500) {
         const settleResult = await settleWithFacilitator({
           facilitatorUrl: activeFacilitator,
@@ -231,9 +203,7 @@ export function createPaygate(config) {
         const headers = new Headers(upstreamResponse.headers);
         headers.set("PAYMENT-RESPONSE", settleResult.headerValue);
         headers.set("X-Paygate-Rail", "x402");
-        if (settleResult.transaction) {
-          headers.set("X-Paygate-Tx", settleResult.transaction);
-        }
+        if (settleResult.transaction) headers.set("X-Paygate-Tx", settleResult.transaction);
         return new Response(upstreamResponse.body, {
           status: upstreamResponse.status,
           statusText: upstreamResponse.statusText,
