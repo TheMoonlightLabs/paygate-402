@@ -101,11 +101,8 @@ async function baseHandler(request, env, _ctx, payment = null) {
     } catch {
       return jsonResponse({ ok: false, error: "invalid_json_body" }, 400);
     }
-    const header = body?.header;
-    const decoded = decodeBase64Json(header);
-    if (!decoded.ok) {
-      return jsonResponse({ ok: false, error: decoded.error }, 400);
-    }
+    const decoded = decodeBase64Json(body?.header);
+    if (!decoded.ok) return jsonResponse({ ok: false, error: decoded.error }, 400);
     return jsonResponse({ ok: true, decoded: decoded.data });
   }
 
@@ -121,9 +118,7 @@ async function baseHandler(request, env, _ctx, payment = null) {
     const monthlyRequests = Number.isFinite(rawReqs) ? Math.max(1, Math.min(1e9, rawReqs)) : 100000;
     const pricePerRequestUsd = Number.isFinite(rawPrice) ? Math.max(0.000001, Math.min(100, rawPrice)) : 0.001;
     const grossUsd = +(monthlyRequests * pricePerRequestUsd).toFixed(4);
-    // Stripe standard card fee: 2.9% + $0.30 per invoice (assuming monthly metered invoice)
     const stripeFeeUsd = +(grossUsd * 0.029 + 0.3).toFixed(4);
-    const x402GasSponsoredNetUsd = grossUsd;
     return jsonResponse({
       ok: true,
       payment,
@@ -132,7 +127,7 @@ async function baseHandler(request, env, _ctx, payment = null) {
         grossMonthlyUsd: grossUsd,
         stripeMonthlyNetUsd: +(grossUsd - stripeFeeUsd).toFixed(4),
         stripeEstimatedFeeUsd: stripeFeeUsd,
-        x402MonthlyNetUsd: x402GasSponsoredNetUsd,
+        x402MonthlyNetUsd: grossUsd,
         recommendation:
           pricePerRequestUsd < 0.05
             ? "Use x402 for anonymous pay-per-call micropayments + Stripe monthly metered billing for enterprise accounts."
